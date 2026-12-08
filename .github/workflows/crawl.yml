@@ -106,18 +106,25 @@ jobs:
     timeout-minutes: 115
     permissions:
       contents: read
-      id-token: write # GitHub OIDC token, only used for keyless auth (see the next step)
+      id-token: write # GitHub OIDC token for keyless auth (see the auth step)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      # Keyless auth (optional, see README): once the repository variables GCP_WIF_PROVIDER and
-      # GCP_SERVICE_ACCOUNT are set, the job gets short-lived credentials through Workload Identity
-      # Federation (GOOGLE_APPLICATION_CREDENTIALS) and the JSON key below is not passed. Without them,
-      # nothing changes: the step is skipped and the secret FIREBASE_SERVICE_ACCOUNT is used.
+      # Keyless auth (see README): short-lived credentials through Workload Identity Federation
+      # (GOOGLE_APPLICATION_CREDENTIALS); needs the repository variables GCP_WIF_PROVIDER and GCP_SERVICE_ACCOUNT.
+      - name: Check keyless auth variables
+        env:
+          WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$WIF_PROVIDER" ] || [ -z "$SERVICE_ACCOUNT" ]; then
+            echo "::error::Set the repository variables GCP_WIF_PROVIDER and GCP_SERVICE_ACCOUNT (see README, Keyless auth)."
+            exit 1
+          fi
+
       - name: Authenticate to Google Cloud (Workload Identity Federation)
-        if: vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != ''
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
@@ -137,8 +144,6 @@ jobs:
 
       - name: Crawl
         env:
-          # the key would take precedence over the keyless credentials, so it is left out when they are set
-          FIREBASE_SERVICE_ACCOUNT: ${{ (vars.GCP_WIF_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == '') && secrets.FIREBASE_SERVICE_ACCOUNT || '' }}
           LOG_FORMAT: json
           SOURCES: ${{ inputs.sources || 'all' }}
           MAX_ARTICLES: ${{ inputs.max_articles || '500' }}
