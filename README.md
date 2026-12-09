@@ -624,6 +624,18 @@ At the end of each run a summary table (per source: discovered, revisit candidat
 comments seen, new comments, filtered, failures, duration) is printed; in GitHub Actions it is also added to the
 job summary.
 
+Then the run checks its own health (`pipeline.run_health`) and prints GitHub `::warning` annotations, shown on the
+workflow run page:
+
+- `Source failed: <id>`: the source ended with an error.
+- `No new comments: <id>`: the source stored no new comment although its own per-run cap
+  (`max_comments_per_run`) is at least 100 (`MANY_COMMENTS_PER_RUN`), i.e. it usually delivers many; this
+  often means the site changed its markup. Sources with a smaller cap are not flagged (an empty run is normal there).
+
+Sources that are off by default (or switched off) are ignored by both checks. Exit code: 1 when more than a third
+of the remaining sources failed (GitHub marks the run failed and emails), else 0, also when the daily Firestore
+budget skipped the run.
+
 ### Environment variables
 
 | variable | purpose |
