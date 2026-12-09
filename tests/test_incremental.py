@@ -5,7 +5,15 @@ from datetime import UTC, datetime, timedelta
 
 from crawler.ids import BERLIN
 from crawler.models import ArticleRef, Comment, FetchResult
-from crawler.pipeline import RunOptions, SourceRunner, StreamRunner, comments_to_store, priority, revisit_due
+from crawler.pipeline import (
+    RunOptions,
+    SourceRunner,
+    StreamRunner,
+    comments_to_store,
+    priority,
+    revisit_due,
+    revisit_window_start,
+)
 from crawler.sources.base import IncrementalPager, Source, StreamItem, StreamSource
 from crawler.sources.blick import Blick
 from crawler.sources.caschy import Caschy
@@ -53,6 +61,13 @@ def test_older_articles_only_once_a_day_in_morning_slot():
 
 def test_stop_after_three_days():
     assert not revisit_due(_ref(73, 24), MORNING)
+
+
+def test_revisit_query_reads_older_articles_only_in_daily_slot():
+    assert revisit_window_start(MORNING) == MORNING - timedelta(days=3)
+    assert revisit_window_start(EVENING) == EVENING - timedelta(hours=24)
+    # everything the evening query leaves out would not be due anyway
+    assert not revisit_due(_ref(24.5, 12, now=EVENING), EVENING)
 
 
 def test_priority_prefers_recent_comment_activity():

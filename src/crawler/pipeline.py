@@ -200,6 +200,14 @@ def revisit_due(ref: ArticleRef, now: datetime) -> bool:
     return now.hour < DAILY_SLOT_END_HOUR_UTC and gap >= timedelta(hours=12)
 
 
+def revisit_window_start(now: datetime) -> datetime:
+    """Oldest ``publishedAt`` the revisit query reads. Outside the daily slot only articles up to
+    FRESH_HOURS old can be due (see revisit_due), so older ones are not read at all."""
+    if now.hour < DAILY_SLOT_END_HOUR_UTC:
+        return now - timedelta(days=REVISIT_DAYS)
+    return now - timedelta(hours=FRESH_HOURS)
+
+
 def priority(ref: ArticleRef, now: datetime) -> datetime:
     """Most recent activity first: the newer of publication and newest stored comment."""
     times = [t for t in (ref.published_at, ref.last_comment_at) if t is not None]
@@ -330,7 +338,7 @@ class SourceRunner:
         self.stats.discovered = len(discovered)
         by_id: dict[str, ArticleRef] = {r.id: r for r in discovered}
         if self.store is not None:
-            since = now - timedelta(days=REVISIT_DAYS)
+            since = revisit_window_start(now)
             try:
                 rows = self.store.run_query(
                     "articles",

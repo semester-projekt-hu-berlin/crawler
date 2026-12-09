@@ -552,7 +552,8 @@ based test and document the robots.txt situation above.
 
 Every run takes the articles of the last `--since-hours` from the news sitemap plus all stored articles of the
 last 3 days (`articles` where `sourceId == X and publishedAt >= now-3d`, existing composite index; only the
-fields the revisit logic needs are selected). Candidates are ordered by recent activity (the newer of
+fields the revisit logic needs are selected). Runs outside the daily slot read only the last 24 h (`now-24h`):
+older articles are not due then, so reading them cost about two thirds of that query's document reads for nothing. Candidates are ordered by recent activity (the newer of
 `publishedAt` and `lastCommentAt`) and capped at `--max-articles`. Discovered articles the query did not return
 are looked up by id (an article can be older in Firestore than its feed says), but only those that are about to be
 crawled: derStandard and Blick discover ~250 articles per run and take two, which used to cost ~530 document reads
