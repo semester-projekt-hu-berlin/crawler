@@ -5,9 +5,18 @@ from datetime import UTC, datetime, timedelta
 
 from crawler.ids import BERLIN
 from crawler.models import ArticleRef, Comment, FetchResult
-from crawler.pipeline import RunOptions, SourceRunner, StreamRunner, comments_to_store, priority, revisit_due
+from crawler.pipeline import (
+    RunOptions,
+    SourceRunner,
+    StreamRunner,
+    comments_to_store,
+    priority,
+    revisit_due,
+    revisit_window_start,
+)
 from crawler.sources.base import IncrementalPager, Source, StreamItem, StreamSource
 from crawler.sources.blick import Blick
+from crawler.sources.caschy import Caschy
 from crawler.sources.derstandard import DerStandard
 from crawler.sources.taz import Taz
 
@@ -52,6 +61,13 @@ def test_older_articles_only_once_a_day_in_morning_slot():
 
 def test_stop_after_three_days():
     assert not revisit_due(_ref(73, 24), MORNING)
+
+
+def test_revisit_query_reads_older_articles_only_in_daily_slot():
+    assert revisit_window_start(MORNING) == MORNING - timedelta(days=3)
+    assert revisit_window_start(EVENING) == EVENING - timedelta(hours=24)
+    # everything the evening query leaves out would not be due anyway
+    assert not revisit_due(_ref(24.5, 12, now=EVENING), EVENING)
 
 
 def test_priority_prefers_recent_comment_activity():
@@ -217,6 +233,40 @@ def test_taz_unchanged_when_count_equal(fixture_path):
     ref = _ref(10, 2, known_comment_count=3)
     result = Taz(ScriptedHttp([Resp()])).fetch(ref)
     assert result.unchanged and result.reported_total == 3 and result.comments == []
+
+
+_CASCHY_PAGE = """<ol><li class="comment"><div id="comment-1"><time datetime="2026-10-22T05:00:00+00:00">x</time>
+<div class="comment-body"><p>Ein neuer Kommentar.</p></div></div></li></ol>"""
+
+
+def test_caschy_unchanged_feed_count_costs_no_request():
+    ref = _ref(10, 2, known_comment_count=4, listed_comment_count=4)
+    http = ScriptedHttp([])
+    result = Caschy(http).fetch(ref)
+    assert result.unchanged and result.comments == [] and http.urls == []
+
+
+def test_caschy_changed_feed_count_fetches_page_and_stores_feed_count():
+    class Resp:
+        text = _CASCHY_PAGE
+
+    ref = _ref(10, 2, known_comment_count=4, listed_comment_count=5)
+    http = ScriptedHttp([Resp()])
+    result = Caschy(http).fetch(ref)
+    assert len(http.urls) == 1 and not result.unchanged
+    assert result.reported_total == 5 and [c.native_id for c in result.comments] == ["1"]
+
+
+def test_rss_discovery_reads_comment_count():
+    class Resp:
+        content = b"""<?xml version="1.0"?><rss xmlns:slash="http://purl.org/rss/1.0/modules/slash/"><channel>
+        <item><title>A</title><link>https://stadt-bremerhaven.de/ein-artikel-ueber-x/</link>
+        <pubDate>Thu, 22 Oct 2026 03:00:00 +0000</pubDate><slash:comments>7</slash:comments></item>
+        <item><title>B</title><link>https://stadt-bremerhaven.de/noch-ein-artikel/</link>
+        <pubDate>Thu, 22 Oct 2026 02:00:00 +0000</pubDate></item></channel></rss>"""
+
+    refs = Caschy(ScriptedHttp([Resp()])).discover(MORNING - timedelta(days=1), MORNING)
+    assert [r.listed_comment_count for r in refs] == [7, None]
 
 
 # ------------------------------------------------------------------ pipeline writes

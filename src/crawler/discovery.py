@@ -31,6 +31,8 @@ class SitemapEntry:
     title: str
     published_at: datetime | None
     keywords: list[str]
+    # Comment count from the feed (RSS ``slash:comments``), if the feed has one.
+    comment_count: int | None = None
 
 
 def parse_news_sitemap(xml: bytes) -> list[SitemapEntry]:
@@ -117,10 +119,12 @@ def parse_page_meta(soup: BeautifulSoup) -> PageMeta:
 
 
 DC = "http://purl.org/dc/elements/1.1/"
+SLASH = "http://purl.org/rss/1.0/modules/slash/"
 
 
 def parse_rss(xml: bytes) -> list[SitemapEntry]:
-    """RSS 2.0 items as :class:`SitemapEntry` (``pubDate`` or ``dc:date``; categories as keywords)."""
+    """RSS 2.0 items as :class:`SitemapEntry` (``pubDate`` or ``dc:date``; categories as keywords;
+    ``slash:comments`` as comment count)."""
     parser = etree.XMLParser(resolve_entities=False, no_network=True, recover=True)
     root = etree.fromstring(xml, parser=parser)
     entries: list[SitemapEntry] = []
@@ -143,7 +147,10 @@ def parse_rss(xml: bytes) -> list[SitemapEntry]:
         subject = item.findtext(f"{{{DC}}}subject") or ""
         keywords += [k.strip() for k in subject.split(",") if k.strip() and k.strip() not in keywords]
         title = clean_title(item.findtext("title") or "")
-        entries.append(SitemapEntry(canonicalize_url(link), title, published, keywords))
+        count = (item.findtext(f"{{{SLASH}}}comments") or "").strip()
+        entries.append(
+            SitemapEntry(canonicalize_url(link), title, published, keywords, int(count) if count.isdigit() else None)
+        )
     return entries
 
 

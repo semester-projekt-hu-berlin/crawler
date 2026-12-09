@@ -80,6 +80,7 @@ class Source(ABC):
                     title=entry.title,
                     published_at=entry.published_at,
                     topics=entry.keywords,
+                    listed_comment_count=entry.comment_count,
                     discovered_url=entry.url,
                 )
             )

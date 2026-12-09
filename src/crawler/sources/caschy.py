@@ -6,6 +6,9 @@ public article pages: ``li.comment`` with ``div#comment-<n>``, ``<time datetime>
 ``.comment-body``; replies are nested in ``ul.children``. ``cite.fn`` (user name) and the
 avatar are never read. Articles come from the main feed ``/feed/`` (not covered by
 ``/*/feed/``). Other disallowed paths: search, ``?replytocom=``, embeds, previews.
+
+The feed's ``slash:comments`` is the article's comment count: a revisit whose count did not
+change costs no request at all.
 """
 
 from __future__ import annotations
@@ -56,7 +59,11 @@ class Caschy(Source):
         return url if _ARTICLE_RE.match(url) else None
 
     def fetch(self, ref: ArticleRef) -> FetchResult:
+        listed = ref.listed_comment_count
+        if ref.known and listed is not None and listed == ref.known_comment_count:
+            return FetchResult(ref, [], listed, complete=False, unchanged=True)
         resp = self.http.get(ref.url)
         comments = parse_comments(BeautifulSoup(resp.text, "lxml"), self.id)
-        unchanged = ref.known and ref.known_comment_count == len(comments)
-        return FetchResult(ref, [] if unchanged else comments, len(comments), unchanged=unchanged)
+        total = listed if listed is not None else len(comments)
+        unchanged = ref.known and ref.known_comment_count == total
+        return FetchResult(ref, [] if unchanged else comments, total, unchanged=unchanged)
