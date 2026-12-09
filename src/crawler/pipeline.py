@@ -146,6 +146,39 @@ class RunSummary:
         )
 
 
+# A source whose own per-run comment cap is at least this high usually delivers many comments, so a
+# run with no new comment from it hints at broken parsing (e.g. changed markup).
+MANY_COMMENTS_PER_RUN = 100
+
+
+def _annotation(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def run_health(
+    summary: RunSummary, off_by_default: set[str], limits: dict[str, dict[str, int]]
+) -> tuple[list[str], int]:
+    """GitHub warning annotations for a partly broken run, and the exit code.
+
+    Flags sources that errored and sources whose own per-run cap is at least MANY_COMMENTS_PER_RUN
+    but that stored no new comment. Sources that are off by default are ignored (also for the exit
+    code). The exit code is 1 when more than a third of the remaining sources errored.
+    """
+    checked = [s for s in summary.sources if s.source not in off_by_default]
+    lines: list[str] = []
+    for s in checked:
+        if s.error:
+            lines.append(f"::warning title=Source failed: {s.source}::{_annotation(s.error)}")
+        elif s.comments_new == 0 and limits.get(s.source, {}).get("max_comments_per_run", 0) >= MANY_COMMENTS_PER_RUN:
+            lines.append(
+                f"::warning title=No new comments: {s.source}::{s.source} stored no new comment "
+                f"({s.articles_crawled} articles crawled, {s.comments_seen} comments seen) although it usually "
+                f"delivers up to {limits[s.source]['max_comments_per_run']} per run"
+            )
+    failed = sum(1 for s in checked if s.error)
+    return lines, 1 if failed * 3 > len(checked) else 0
+
+
 def revisit_due(ref: ArticleRef, now: datetime) -> bool:
     """Back off revisits as articles age: most comments arrive in the first hours.
 

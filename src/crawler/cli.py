@@ -15,7 +15,7 @@ import os
 import sys
 
 from crawler import __version__
-from crawler.config import DISABLED_SOURCES, USER_AGENT, source_limits
+from crawler.config import DEFAULT_DISABLED_SOURCES, DISABLED_SOURCES, USER_AGENT, source_limits
 from crawler.logging_setup import log_event, setup_logging
 from crawler.sources import SOURCES
 
@@ -93,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    from crawler.pipeline import RunOptions, run
+    from crawler.pipeline import RunOptions, run, run_health
 
     if args.sources is None:
         args.sources = _enabled_sources()
@@ -144,8 +144,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     if step_summary:
         with open(step_summary, "a", encoding="utf-8") as f:
             f.write(summary.to_markdown() + "\n")
-    failed_sources = [s for s in summary.sources if s.error]
-    return 1 if failed_sources and len(failed_sources) == len(summary.sources) else 0
+    annotations, code = run_health(summary, DEFAULT_DISABLED_SOURCES | DISABLED_SOURCES, opts.source_limits)
+    for line in annotations:
+        print(line)
+    return code
 
 
 def cmd_sources() -> int:
