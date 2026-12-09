@@ -178,7 +178,8 @@ applies. `python -m crawler check-robots` prints the live decision for every end
 - robots.txt group `*`: `Allow: /` plus search, `?replytocom=`, `/*/feed/` (this covers the site-wide comment feed
   `/comments/feed/`, so we do not use it), embeds and previews. The REST API is switched off (404).
 - How: article list from `/feed/` (not covered by `/*/feed/`), comments from the article HTML (`li.comment`,
-  `div#comment-<n>`, `time`, `.comment-body`, replies in `ul.children`).
+  `div#comment-<n>`, `time`, `.comment-body`, replies in `ul.children`). The feed's `slash:comments` is the count
+  check: an unchanged count costs no request at all on a revisit.
 
 **netzpolitik.org, Ruhrbarone** (WordPress REST, same code as Tichys Einblick)
 
