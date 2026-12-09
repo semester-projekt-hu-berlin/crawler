@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from crawler.firestore import ALREADY_EXISTS, Firestore, WriteResult
 from crawler.models import ArticleRef, Comment, FetchResult
-from crawler.pipeline import RunOptions, SourceRunner, comment_doc
+from crawler.pipeline import RunOptions, RunSummary, SourceRunner, SourceStats, comment_doc, run_health
 from crawler.sources.base import Source
 
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -129,3 +129,41 @@ def test_rerun_is_idempotent_and_keeps_analysis_state():
 
 def test_already_exists_code_constant():
     assert ALREADY_EXISTS == 6
+
+
+def _stats(source, error=None, comments_new=0):
+    return SourceStats(source, comments_new=comments_new, error=error)
+
+
+LIMITS = {"busy": {"max_comments_per_run": 500}, "small": {"max_comments_per_run": 20}, "a": {}, "b": {}}
+
+
+def test_run_health_all_sources_ok():
+    summary = RunSummary("t", sources=[_stats("busy", comments_new=300), _stats("small"), _stats("a"), _stats("b")])
+    assert run_health(summary, set(), LIMITS) == ([], 0)
+
+
+def test_run_health_one_failed_and_busy_source_without_comments():
+    summary = RunSummary(
+        "t", sources=[_stats("busy"), _stats("small"), _stats("a", error="ValueError: x\ny"), _stats("b")]
+    )
+    lines, code = run_health(summary, set(), LIMITS)
+    assert code == 0
+    assert lines[0].startswith("::warning title=No new comments: busy::")
+    assert lines[1] == "::warning title=Source failed: a::ValueError: x%0Ay"
+    assert len(lines) == 2  # "small" stays under its own cap: not flagged
+
+
+def test_run_health_exit_code_above_a_third_failed():
+    third = [_stats("a", error="E"), _stats("b", comments_new=1), _stats("small")]
+    assert run_health(RunSummary("t", sources=third), set(), LIMITS)[1] == 0
+    more = [_stats("a", error="E"), _stats("b", error="E"), _stats("small")]
+    lines, code = run_health(RunSummary("t", sources=more), set(), LIMITS)
+    assert code == 1 and len(lines) == 2
+    assert run_health(RunSummary("t", sources=[_stats("a", error="E")]), set(), LIMITS)[1] == 1
+
+
+def test_run_health_ignores_off_by_default_sources():
+    summary = RunSummary("t", sources=[_stats("busy"), _stats("a", error="E"), _stats("b", comments_new=5)])
+    assert run_health(summary, {"busy", "a"}, LIMITS) == ([], 0)
+    assert run_health(RunSummary("t"), set(), LIMITS) == ([], 0)

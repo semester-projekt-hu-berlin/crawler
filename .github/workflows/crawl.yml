@@ -142,6 +142,8 @@ jobs:
           pip install --require-hashes --no-deps -r requirements.txt
           pip install --no-deps .
 
+      # Prints ::warning annotations for failed sources and for usually busy sources without new comments,
+      # and exits 1 (failed run, GitHub emails) when more than a third of the sources failed (see README).
       - name: Crawl
         env:
           LOG_FORMAT: json
