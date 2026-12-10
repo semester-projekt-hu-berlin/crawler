@@ -645,7 +645,7 @@ budget skipped the run.
 
 | variable | purpose |
 |---|---|
-| `FIREBASE_SERVICE_ACCOUNT` | full service account JSON key as a string (local runs only; CI is keyless) |
+| `FIREBASE_SERVICE_ACCOUNT` | full service account JSON key as a string (used in CI) |
 | `GOOGLE_APPLICATION_CREDENTIALS` | path to the service account key file (local runs), or to the `external_account` file of keyless auth |
 | `FIRESTORE_PROJECT` / `FIRESTORE_DATABASE` | default `meinungspuls-hu` / `(default)` |
 | `CRAWLER_MIN_DELAY` | minimum seconds between requests per host, default `1.5` |
@@ -801,7 +801,7 @@ before 9 Nov 2026: ~8.5k writes and ~3.7k reads for ~7,900 comments), well insid
 ## Schedule
 
 `.github/workflows/crawl.yml` runs every 12 hours (04:17 and 16:17 UTC) and on manual dispatch (inputs: sources,
-max articles, since hours). It authenticates keyless (see below), never runs two crawls
+max articles, since hours). It uses the organisation secret `FIREBASE_SERVICE_ACCOUNT`, never runs two crawls
 concurrently and stops starting new articles after 95 minutes. `.github/workflows/ci.yml` runs ruff (lint +
 format) and pytest on Python 3.11 and 3.13 for every push to main and every pull request (not for changes to
 Markdown files only; a newer push cancels the running check). Actions are pinned by commit SHA, checkouts keep no
@@ -818,13 +818,14 @@ changing the dependencies in `pyproject.toml`, regenerate the file with the comm
 (`actions: read`) skips a scheduled run when a successful or still queued/running crawl was created since one hour
 before its slot, and drops duplicate cron deliveries (another run within 3 h). Manual runs are never skipped.
 
-## Keyless auth
+## Keyless auth (optional)
 
-`crawl.yml` authenticates without a long-lived JSON key: GitHub's OIDC token is exchanged through Workload
-Identity Federation for a short-lived token of a service account that may only use Firestore. The job needs the
-repository variables `GCP_WIF_PROVIDER` and `GCP_SERVICE_ACCOUNT` (it fails early without them) and runs
-`google-github-actions/auth`, which writes an `external_account` credentials file (`GOOGLE_APPLICATION_CREDENTIALS`).
-No workflow uses the secret `FIREBASE_SERVICE_ACCOUNT`. One-time setup (project owner; the pool and provider are shared with the analysis repo, create them once):
+`crawl.yml` can authenticate without the long-lived JSON key: GitHub's OIDC token is exchanged through Workload
+Identity Federation for a short-lived token of a service account that may only use Firestore. Until the repository
+variables `GCP_WIF_PROVIDER` and `GCP_SERVICE_ACCOUNT` are set, nothing changes (the auth step is skipped, the secret
+`FIREBASE_SERVICE_ACCOUNT` is used). Once both are set, the job runs `google-github-actions/auth`, which writes an
+`external_account` credentials file (`GOOGLE_APPLICATION_CREDENTIALS`), and the secret is no longer passed to the
+crawler. One-time setup (project owner; the pool and provider are shared with the analysis repo, create them once):
 
 ```bash
 PROJECT=meinungspuls-hu
@@ -852,8 +853,8 @@ gh variable set GCP_WIF_PROVIDER -R semester-projekt-hu-berlin/crawler \
 gh variable set GCP_SERVICE_ACCOUNT -R semester-projekt-hu-berlin/crawler --body crawler-gha@$PROJECT.iam.gserviceaccount.com
 ```
 
-Then dispatch one crawl and check that it writes. Once both repos run keyless, delete the organisation secret
-`FIREBASE_SERVICE_ACCOUNT` and its key (`gcloud iam service-accounts keys list/delete`).
+Then dispatch one crawl and check that it writes. To go back, delete the two variables. Once both repos run keyless,
+the organisation secret and its key can be deleted (`gcloud iam service-accounts keys list/delete`).
 
 ## Known limitations
 
