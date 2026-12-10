@@ -448,6 +448,9 @@ Researched on 26 Oct 2026, kept for later (or for a decision of the team):
   no field for them (a test enforces this). `@mentions` of other users are stripped from the text
   (`@Name:` at the start of a reply and inline `@username`; e-mail addresses are kept).
 - Only what the analysis needs is stored: text, timestamps, thread structure (`parentId`), upvotes.
+- **90-day retention.** Every new comment gets `expiresAt` = `publishedAt` + 90 days
+  (`pipeline.COMMENT_RETENTION`); Firestore's TTL policy on `comments.expiresAt` deletes it after that.
+  Reruns never rewrite a stored comment, so its `expiresAt` does not move.
 - Only public content: no login, no paywall circumvention, no bot-protection circumvention. No cookies, except the
   anonymous session cookie the Bundestag petitions site sets for every visitor (kept in the run's cookie jar only).
 - Social posts are treated exactly like comments: text, timestamp, reply structure. Opt-outs are honoured

@@ -93,10 +93,36 @@ def test_comment_doc_matches_schema_and_has_no_author():
     doc = comment_doc(_c("1", 5, parent="0"), "art", NOW)
     assert set(doc) == {
         "articleId", "sourceId", "text", "publishedAt", "crawledAt", "day", "parentId",
-        "upvotes", "analyzed", "analyzedAt", "analysisVersion",
+        "upvotes", "analyzed", "analyzedAt", "analysisVersion", "expiresAt",
     }  # fmt: skip
+    assert not any("author" in k.lower() or "user" in k.lower() for k in doc)
     assert doc["analyzed"] is False
     assert doc["parentId"] is not None and len(doc["parentId"]) == 20
+
+
+def test_comment_doc_expires_90_days_after_publication():
+    c = _c("1", 5)
+    doc = comment_doc(c, "art", NOW)
+    assert doc["expiresAt"] == c.published_at + timedelta(days=90)
+
+
+def test_rerun_keeps_stored_expires_at():
+    store = FakeStore()
+    source = FakeSource([[_c("1", 30)]])
+    opts = RunOptions(max_articles=10, since_hours=48)
+    SourceRunner(source, store, opts, None).run()
+    path = next(p for p in store.docs if p.startswith("comments/"))
+    expires = store.docs[path]["expiresAt"]
+    assert expires == store.docs[path]["publishedAt"] + timedelta(days=90)
+
+    # a rerun finds the comment already stored (precondition fails) and must leave expiresAt alone
+    store.docs[path]["expiresAt"] = expires + timedelta(days=1)
+    article = next(v for k, v in store.docs.items() if k.startswith("articles/"))
+    article["lastCommentCrawlAt"] = NOW - timedelta(hours=2)
+    article["lastCommentAt"] = None
+    stats = SourceRunner(source, store, opts, None).run()
+    assert stats.comments_existing == 1 and stats.comments_new == 0
+    assert store.docs[path]["expiresAt"] == expires + timedelta(days=1)
 
 
 def test_rerun_is_idempotent_and_keeps_analysis_state():
