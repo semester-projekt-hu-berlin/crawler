@@ -269,6 +269,10 @@ def fingerprint(text: str) -> str | None:
     return key if len(key) >= FINGERPRINT_MIN_CHARS else None
 
 
+# Comment text is kept this long after publication; Firestore's TTL policy on comments.expiresAt deletes it.
+COMMENT_RETENTION = timedelta(days=90)
+
+
 def comment_doc(c: Comment, article_id: str, crawled_at: datetime) -> dict[str, Any]:
     """Firestore document for a new comment (SCHEMA.md ``comments``). No author fields."""
     return {
@@ -283,6 +287,7 @@ def comment_doc(c: Comment, article_id: str, crawled_at: datetime) -> dict[str, 
         "analyzed": False,
         "analyzedAt": None,
         "analysisVersion": None,
+        "expiresAt": c.published_at + COMMENT_RETENTION,
     }
 
 
