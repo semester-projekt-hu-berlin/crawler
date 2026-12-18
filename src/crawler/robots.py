@@ -40,6 +40,7 @@ import requests
 
 from crawler.config import REQUEST_TIMEOUT, ROBOTS_AGENT, USER_AGENT
 from crawler.logging_setup import log_event
+from crawler.urlsafety import check_public_url
 
 log = logging.getLogger(__name__)
 
@@ -221,6 +222,7 @@ class RobotsCache:
                     break
                 resp.close()
                 current = urljoin(current, resp.headers["Location"])
+                check_public_url(current)
             else:
                 raise requests.TooManyRedirects(f"more than {ROBOTS_MAX_REDIRECTS} redirects")
             if resp.status_code < 400:

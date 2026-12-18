@@ -13,6 +13,7 @@ from crawler.discovery import parse_news_sitemap, parse_rss
 from crawler.http import PoliteSession
 from crawler.ids import BERLIN, berlin_day
 from crawler.models import ArticleRef, Comment, FetchResult
+from crawler.urlsafety import on_domain
 
 
 class Source(ABC):
@@ -67,6 +68,8 @@ class Source(ABC):
         seen: set[str] = set()
         parse = parse_rss if self.feed_type == "rss" else parse_news_sitemap
         for entry in parse(resp.content):
+            if not on_domain(entry.url, self.domain):  # never queue a feed entry on a foreign host
+                continue
             url = self.canonical_url(entry.url) if self.accept_url(entry.url) else None
             if url is None or url in seen:
                 continue

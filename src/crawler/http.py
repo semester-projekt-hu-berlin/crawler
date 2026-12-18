@@ -20,6 +20,7 @@ from crawler.config import (
 )
 from crawler.logging_setup import log_event
 from crawler.robots import RobotsCache
+from crawler.urlsafety import UnsafeURL, check_public_url, site
 
 log = logging.getLogger(__name__)
 
@@ -116,12 +117,18 @@ class PoliteSession:
     ) -> requests.Response:
         """GET with robots check, throttling and retries. Redirects are followed manually
         (max 5) so that every redirect target is checked against robots.txt as well.
+        Only http(s) URLs resolving to public addresses are requested, and redirects must stay
+        on the site (registrable domain) of ``url``; otherwise :class:`UnsafeURL` is raised.
         ``max_retries=0`` gives up after the first failed attempt (429, 5xx, network error)."""
         current = requests.Request("GET", url, params=params).prepare().url or url
+        origin = site(urlsplit(current).hostname or "")
         for _ in range(6):
             resp = self._get_once(current, headers=headers, max_retries=max_retries)
             if resp.is_redirect and resp.headers.get("Location"):
                 current = urljoin(current, resp.headers["Location"])
+                if site(urlsplit(current).hostname or "") != origin:
+                    log_event(log, "http.redirect_refused", logging.WARNING, url=url, location=current)
+                    raise UnsafeURL(f"refusing redirect from {url} to foreign host: {current}")
                 continue
             if resp.status_code == 404 and allow_404:
                 return resp
@@ -132,6 +139,7 @@ class PoliteSession:
     def _get_once(
         self, full_url: str, headers: dict[str, str] | None, max_retries: int = MAX_RETRIES
     ) -> requests.Response:
+        check_public_url(full_url)  # before robots.txt, which is a request to the same host
         if not self.robots.can_fetch(full_url):
             log_event(log, "http.robots_disallowed", logging.WARNING, url=full_url)
             raise RobotsDisallowed(full_url)
