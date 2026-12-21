@@ -164,6 +164,48 @@ def test_robots_fetch_status_outcomes():
     assert cache.can_fetch("https://c.de/x")  # redirect to another host's 4xx: allow
 
 
+def test_slow_robots_txt_does_not_block_other_hosts():
+    import threading
+
+    from crawler.robots import RobotsCache
+
+    release = threading.Event()
+    slow_started = threading.Event()
+
+    class _BlockingSession(_FakeSession):
+        def get(self, url, **kw):
+            if url.startswith("https://slow.de/"):
+                slow_started.set()
+                assert release.wait(5)
+            return super().get(url, **kw)
+
+    session = _BlockingSession(
+        {
+            "https://slow.de/robots.txt": (404, {}, b""),
+            "https://fast.de/robots.txt": (200, {}, b"User-agent: *\nDisallow: /privat/\n"),
+        }
+    )
+    cache = RobotsCache(session)
+    results = []
+    slow = [threading.Thread(target=lambda: results.append(cache.can_fetch("https://slow.de/x"))) for _ in range(2)]
+    for t in slow:
+        t.start()
+    try:
+        assert slow_started.wait(5)
+        fast = threading.Thread(target=lambda: results.append(cache.can_fetch("https://fast.de/privat/1")))
+        fast.start()
+        fast.join(2)
+        assert not fast.is_alive(), "fast.de waited for slow.de's robots.txt"
+        assert results == [False]
+    finally:
+        release.set()
+        for t in slow:
+            t.join(5)
+    assert results == [False, True, True]
+    # the slow origin was fetched only once despite two concurrent callers
+    assert [url for url, _ in session.calls].count("https://slow.de/robots.txt") == 1
+
+
 def test_wildcard_rules_match_like_globs():
     robots = "User-agent: *\nDisallow: /a*b*c\nDisallow: /x**y$\nDisallow: /exact$\nAllow: /*.html$\nDisallow: /p$q\n"
     p = RobotsPolicy(robots)
