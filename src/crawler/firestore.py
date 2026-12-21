@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+import requests
 from google.auth import credentials as ga_credentials
 from google.auth import identity_pool
 from google.auth.transport.requests import AuthorizedSession
@@ -172,9 +173,18 @@ class Firestore:
     # -- HTTP
 
     def _request(self, method: str, url: str, **kwargs: Any) -> Any:
-        for attempt in range(6):
-            with self._lock:
+        attempts = 6
+        for attempt in range(attempts):
+            # No lock here: it only guards the counters, and holding it would serialize all source threads.
+            try:
                 resp = self.session.request(method, url, timeout=60, **kwargs)
+            except requests.RequestException as exc:
+                if attempt == attempts - 1:
+                    raise
+                wait = min(2**attempt, 30)
+                log_event(log, "firestore.retry", logging.WARNING, error=type(exc).__name__, wait=wait)
+                time.sleep(wait)
+                continue
             if resp.status_code in (429, 500, 502, 503, 504) or (resp.status_code == 409 and "ABORTED" in resp.text):
                 wait = min(2**attempt, 30)
                 log_event(log, "firestore.retry", logging.WARNING, status=resp.status_code, wait=wait)
