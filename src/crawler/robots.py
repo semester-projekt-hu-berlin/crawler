@@ -213,15 +213,27 @@ class RobotsCache:
     def __init__(self, session: requests.Session | None = None) -> None:
         self._session = session or requests.Session()
         self._policies: dict[str, RobotsPolicy] = {}
-        self._lock = threading.Lock()
+        self._origin_locks: dict[str, threading.Lock] = {}
+        self._lock = threading.Lock()  # guards the two dicts only, never held during a fetch
 
     def policy(self, url: str) -> RobotsPolicy:
         parts = urlsplit(url)
         key = f"{parts.scheme}://{parts.netloc}"
         with self._lock:
-            if key not in self._policies:
-                self._policies[key] = self._fetch(key)
-            return self._policies[key]
+            policy = self._policies.get(key)
+            if policy is not None:
+                return policy
+            origin_lock = self._origin_locks.setdefault(key, threading.Lock())
+        # One fetch per origin; other origins are not blocked by a slow host.
+        with origin_lock:
+            with self._lock:
+                policy = self._policies.get(key)
+            if policy is None:
+                policy = self._fetch(key)
+                with self._lock:
+                    self._policies[key] = policy
+                    self._origin_locks.pop(key, None)
+            return policy
 
     def _fetch(self, origin: str) -> RobotsPolicy:
         robots_url = f"{origin}/robots.txt"
