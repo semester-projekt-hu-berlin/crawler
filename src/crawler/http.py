@@ -20,7 +20,7 @@ from crawler.config import (
 )
 from crawler.logging_setup import log_event
 from crawler.robots import RobotsCache
-from crawler.urlsafety import UnsafeURL, check_public_url, site
+from crawler.urlsafety import PublicOnlyAdapter, UnsafeURL, check_public_url, same_site
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +85,8 @@ class PoliteSession:
         max_bytes: int = MAX_RESPONSE_BYTES,
     ) -> None:
         self.session = requests.Session()
+        self.session.mount("http://", PublicOnlyAdapter())
+        self.session.mount("https://", PublicOnlyAdapter())
         self.session.headers.update(
             {
                 "User-Agent": user_agent,
@@ -118,15 +120,15 @@ class PoliteSession:
         """GET with robots check, throttling and retries. Redirects are followed manually
         (max 5) so that every redirect target is checked against robots.txt as well.
         Only http(s) URLs resolving to public addresses are requested, and redirects must stay
-        on the site (registrable domain) of ``url``; otherwise :class:`UnsafeURL` is raised.
+        on the host of ``url``, a subdomain of it or a parent domain; otherwise :class:`UnsafeURL` is raised.
         ``max_retries=0`` gives up after the first failed attempt (429, 5xx, network error)."""
         current = requests.Request("GET", url, params=params).prepare().url or url
-        origin = site(urlsplit(current).hostname or "")
+        origin = urlsplit(current).hostname or ""
         for _ in range(6):
             resp = self._get_once(current, headers=headers, max_retries=max_retries)
             if resp.is_redirect and resp.headers.get("Location"):
                 current = urljoin(current, resp.headers["Location"])
-                if site(urlsplit(current).hostname or "") != origin:
+                if not same_site(urlsplit(current).hostname or "", origin):
                     log_event(log, "http.redirect_refused", logging.WARNING, url=url, location=current)
                     raise UnsafeURL(f"refusing redirect from {url} to foreign host: {current}")
                 continue
@@ -160,6 +162,9 @@ class PoliteSession:
                 _read_body(resp, self.max_bytes)
             except ResponseTooLarge as exc:
                 log_event(log, "http.too_large", logging.WARNING, url=full_url, error=str(exc))
+                raise
+            except UnsafeURL as exc:  # e.g. DNS rebinding to an internal address: never retried
+                log_event(log, "http.unsafe_peer", logging.WARNING, url=full_url, error=str(exc))
                 raise
             except requests.RequestException as exc:
                 last_exc = exc
