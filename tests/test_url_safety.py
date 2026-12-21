@@ -1,13 +1,15 @@
 import io
 import ipaddress
 import socket
+import threading
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import requests
 
 from crawler.http import PoliteSession
-from crawler.urlsafety import UnsafeURL, check_public_url, on_domain
+from crawler.urlsafety import UnsafeURL, check_public_url, on_domain, same_site
 
 PUBLIC = "93.184.216.34"
 
@@ -122,6 +124,71 @@ def test_check_public_url_rejects_ipv4_mapped_private(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     with pytest.raises(UnsafeURL):
         check_public_url("https://evil.example/")
+
+
+@pytest.fixture
+def local_server():
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "6")
+            self.end_headers()
+            self.wfile.write(b"secret")
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server.server_address[1], hits
+    server.shutdown()
+    server.server_close()
+
+
+def test_dns_rebinding_to_loopback_is_refused(monkeypatch, local_server):
+    port, hits = local_server
+    answers = [PUBLIC]  # first lookup (the check) public, every later one (the connection) loopback
+
+    def getaddrinfo(host, p, *args, **kwargs):
+        ip = answers.pop(0) if answers else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, p or 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    s = PoliteSession(min_delay=0)
+    monkeypatch.setattr(s.robots, "can_fetch", lambda url: True)
+    monkeypatch.setattr(s.robots, "crawl_delay", lambda url: None)
+    with pytest.raises(UnsafeURL):
+        s.get(f"http://rebind.example:{port}/latest/meta-data/", max_retries=2)
+    assert hits == []
+    assert s.request_count == 1  # refused, not retried
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://evil.co.uk/x", "https://www.evil.co.uk/x", "https://evil.com.au/x", "https://m.news.example.de/x"],
+)
+def test_redirect_between_unrelated_hosts_under_public_suffix_is_refused(monkeypatch, session, location):
+    _fake_dns(monkeypatch, {"news.co.uk": PUBLIC, "news.example.de": PUBLIC})
+    start = "https://news.co.uk/a" if ".co.uk" in location or ".com.au" in location else "https://www.news.example.de/a"
+    responses = {start: _redirect(location)}
+    monkeypatch.setattr(session.session, "get", lambda url, **kw: session.sent.append(url) or responses[url])
+    with pytest.raises(UnsafeURL):
+        session.get(start)
+    assert session.sent == [start]
+
+
+def test_same_site():
+    assert same_site("taz.de", "www.taz.de")
+    assert same_site("WWW.taz.de.", "taz.de")
+    assert same_site("news.bbc.co.uk", "www.news.bbc.co.uk")
+    assert not same_site("bbc.co.uk", "evil.co.uk")
+    assert not same_site("www.bbc.co.uk", "www.evil.co.uk")
+    assert not same_site("eviltaz.de", "taz.de")
+    assert not same_site("", "taz.de")
 
 
 def test_on_domain():
