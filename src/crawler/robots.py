@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import re
 import threading
 import urllib.robotparser
 from dataclasses import dataclass
@@ -76,12 +75,29 @@ def _read_capped(resp: requests.Response, limit: int) -> tuple[str, bool]:
         return body.decode("utf-8", errors="replace"), truncated
 
 
-def _pattern_to_regex(pattern: str) -> re.Pattern[str]:
-    anchored = pattern.endswith("$")
+def _glob_match(segments: list[str], anchored: bool, path: str) -> bool:
+    """Whether ``path`` matches a rule split at its ``*`` wildcards, without backtracking.
+
+    The first segment must be a prefix; every later segment is matched at its leftmost occurrence
+    after the previous one (the leftmost match is always safe for ``*``-only globs). An anchored
+    rule's last segment must end the path. Each segment is searched once, so rules with many
+    wildcards cannot backtrack catastrophically like the former ``.*`` regexes could.
+    """
+    first, *rest = segments
+    if not rest:
+        return path == first if anchored else path.startswith(first)
+    if not path.startswith(first):
+        return False
+    pos = len(first)
+    *middle, last = rest
+    for segment in middle:
+        found = path.find(segment, pos)
+        if found < 0:
+            return False
+        pos = found + len(segment)
     if anchored:
-        pattern = pattern[:-1]
-    regex = "".join(".*" if ch == "*" else re.escape(ch) for ch in pattern)
-    return re.compile(regex + ("$" if anchored else ""))
+        return len(path) - pos >= len(last) and path.endswith(last)
+    return path.find(last, pos) >= 0
 
 
 @dataclass
@@ -90,10 +106,11 @@ class _Rule:
     allow: bool
 
     def __post_init__(self) -> None:
-        self.regex = _pattern_to_regex(self.pattern)
+        self.anchored = self.pattern.endswith("$")
+        self.segments = (self.pattern[:-1] if self.anchored else self.pattern).split("*")
 
     def matches(self, path: str) -> bool:
-        return self.regex.match(path) is not None
+        return _glob_match(self.segments, self.anchored, path)
 
 
 def _parse_groups(text: str) -> list[tuple[list[str], list[tuple[str, str]]]]:

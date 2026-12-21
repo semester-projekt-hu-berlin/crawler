@@ -1,3 +1,5 @@
+import time
+
 from crawler.robots import RobotsPolicy
 
 ROBOTS = """
@@ -160,3 +162,26 @@ def test_robots_fetch_status_outcomes():
     assert cache.can_fetch("https://a.de/x")  # 4xx: unavailable, allow
     assert not cache.can_fetch("https://b.de/x")  # 5xx: unreachable, disallow
     assert cache.can_fetch("https://c.de/x")  # redirect to another host's 4xx: allow
+
+
+def test_wildcard_rules_match_like_globs():
+    robots = "User-agent: *\nDisallow: /a*b*c\nDisallow: /x**y$\nDisallow: /exact$\nAllow: /*.html$\nDisallow: /p$q\n"
+    p = RobotsPolicy(robots)
+    assert not p.can_fetch("https://x.de/a-b-c/d")
+    assert not p.can_fetch("https://x.de/abcbc")
+    assert p.can_fetch("https://x.de/a-c-b")
+    assert not p.can_fetch("https://x.de/xy")
+    assert not p.can_fetch("https://x.de/x/1/y")
+    assert p.can_fetch("https://x.de/x/1/y/z")
+    assert not p.can_fetch("https://x.de/exact")
+    assert p.can_fetch("https://x.de/exact/more")
+    assert p.can_fetch("https://x.de/abc.html")
+    assert not p.can_fetch("https://x.de/p$q/1")
+
+
+def test_many_wildcards_do_not_backtrack():
+    p = RobotsPolicy("User-agent: *\nDisallow: /*a*a*a*a*a*a*a*a*a*a*b\nDisallow: /*a*a*a*a*a*a*a*a*a*a*b$\n")
+    url = "https://x.de/" + "a" * 100_000
+    start = time.perf_counter()
+    assert p.can_fetch(url)
+    assert time.perf_counter() - start < 0.1
