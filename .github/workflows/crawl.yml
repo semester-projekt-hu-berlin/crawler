@@ -106,7 +106,7 @@ jobs:
     timeout-minutes: 115
     permissions:
       contents: read
-      id-token: write # GitHub OIDC token, only used for keyless auth (see the auth step before Crawl)
+      id-token: write # GitHub OIDC token for keyless auth (see the auth step before Crawl)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,14 +124,24 @@ jobs:
           pip install --require-hashes --no-deps -r requirements.txt
           pip install --no-deps .
 
-      # Keyless auth (optional, see README): once the repository variables GCP_WIF_PROVIDER and
-      # GCP_SERVICE_ACCOUNT are set, the job gets short-lived credentials through Workload Identity
-      # Federation (GOOGLE_APPLICATION_CREDENTIALS) and the JSON key below is not passed. Without them,
-      # nothing changes: the step is skipped and the secret FIREBASE_SERVICE_ACCOUNT is used.
+      # Keyless auth is mandatory (see README): no long-lived JSON key is ever passed to this job.
+      - name: Check keyless auth variables
+        env:
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+        run: |
+          missing=""
+          [ -n "$GCP_WIF_PROVIDER" ] || missing="$missing GCP_WIF_PROVIDER"
+          [ -n "$GCP_SERVICE_ACCOUNT" ] || missing="$missing GCP_SERVICE_ACCOUNT"
+          if [ -n "$missing" ]; then
+            echo "::error::Repository variable(s) missing:$missing. Keyless auth is required (README, Keyless auth)."
+            exit 1
+          fi
+
+      # Short-lived credentials through Workload Identity Federation (GOOGLE_APPLICATION_CREDENTIALS).
       # Runs after Install on purpose: the build of `pip install .` (unpinned build requirements) must not
       # see the credentials file.
       - name: Authenticate to Google Cloud (Workload Identity Federation)
-        if: vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != ''
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
@@ -141,8 +151,6 @@ jobs:
       # and exits 1 (failed run, GitHub emails) when more than a third of the sources failed (see README).
       - name: Crawl
         env:
-          # the key would take precedence over the keyless credentials, so it is left out when they are set
-          FIREBASE_SERVICE_ACCOUNT: ${{ (vars.GCP_WIF_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == '') && secrets.FIREBASE_SERVICE_ACCOUNT || '' }}
           LOG_FORMAT: json
           SOURCES: ${{ inputs.sources || 'all' }}
           MAX_ARTICLES: ${{ inputs.max_articles || '500' }}
