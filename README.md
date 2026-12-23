@@ -645,7 +645,7 @@ budget skipped the run.
 
 | variable | purpose |
 |---|---|
-| `FIREBASE_SERVICE_ACCOUNT` | full service account JSON key as a string (only a fallback in `crawl.yml`, see [Keyless auth](#keyless-auth)) |
+| `FIREBASE_SERVICE_ACCOUNT` | full service account JSON key as a string, local runs only (`crawl.yml` never passes it, see [Keyless auth](#keyless-auth)) |
 | `GOOGLE_APPLICATION_CREDENTIALS` | path to the service account key file (local runs), or to the `external_account` file of keyless auth |
 | `FIRESTORE_PROJECT` / `FIRESTORE_DATABASE` | default `meinungspuls-hu` / `(default)` |
 | `CRAWLER_MIN_DELAY` | minimum seconds between requests per host, default `1.5` |
@@ -822,10 +822,10 @@ before its slot, and drops duplicate cron deliveries (another run within 3 h). M
 
 In use since 22 December 2026: `crawl.yml` authenticates without the long-lived JSON key. GitHub's OIDC token is
 exchanged through Workload Identity Federation for a short-lived token of a service account that may only use
-Firestore. The repository variables `GCP_WIF_PROVIDER` and `GCP_SERVICE_ACCOUNT` switch it on: the job runs
-`google-github-actions/auth`, which writes an `external_account` credentials file (`GOOGLE_APPLICATION_CREDENTIALS`),
-and the secret `FIREBASE_SERVICE_ACCOUNT` is not passed to the crawler. If one of the variables is missing, the auth
-step is skipped and that secret is used instead. The setup below is done; it is kept for a rebuild (project owner; the
+Firestore. Keyless auth is mandatory: the job always runs `google-github-actions/auth` with the repository variables
+`GCP_WIF_PROVIDER` and `GCP_SERVICE_ACCOUNT`, which writes an `external_account` credentials file
+(`GOOGLE_APPLICATION_CREDENTIALS`). A step before it fails the job with an error if either variable is missing;
+there is no fallback to the JSON key, and the secret `FIREBASE_SERVICE_ACCOUNT` is never passed to the crawler. The setup below is done; it is kept for a rebuild (project owner; the
 pool and provider are shared with the analysis repo, create them once):
 
 ```bash
@@ -855,8 +855,17 @@ gh variable set GCP_SERVICE_ACCOUNT -R semester-projekt-hu-berlin/crawler --body
 ```
 
 Then wait a few minutes (a new grant is not active at once; a crawl started too early fails with
-`iam.serviceAccounts.getAccessToken` denied), dispatch one crawl and check that it writes. To go back, delete the two
-variables; this works only while the secret `FIREBASE_SERVICE_ACCOUNT` and its key still exist.
+`iam.serviceAccounts.getAccessToken` denied), dispatch one crawl and check that it writes.
+
+**Removing the old key (manual, repository admin and project owner).** No workflow reads the secret any more. Once the
+analysis repo no longer uses it either, delete it and the key behind it:
+
+1. Delete the secret: `gh secret delete FIREBASE_SERVICE_ACCOUNT --repo semester-projekt-hu-berlin/crawler` (and in
+   every other repo that still holds a copy).
+2. Find the key: its `client_email` and `private_key_id` identify it; or list the user-managed keys with
+   `gcloud iam service-accounts keys list --iam-account SA_EMAIL --managed-by user`.
+3. Delete it: `gcloud iam service-accounts keys delete KEY_ID --iam-account SA_EMAIL`. Disable it first
+   (`... keys disable`) if you want to watch a crawl before the deletion.
 
 ## Known limitations
 
