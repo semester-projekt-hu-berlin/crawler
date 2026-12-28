@@ -625,6 +625,10 @@ CLI options of `run`: `--sources all|id,id` (`all` = every source that is not sw
 `--time-budget-minutes M`, `--no-quality-filter`, `--dry-run`, `--out FILE` (dry run only), `--summary-json FILE`,
 plus global `--log-level` and `--log-format text|json`.
 
+Every HTTP response must arrive in full within 60 s (`RESPONSE_DEADLINE`). With `--time-budget-minutes M` no new
+article starts after M minutes, and no HTTP request starts, reads or sleeps for a retry beyond M + 5 minutes
+(`RUN_DEADLINE_GRACE_S`); such requests fail without retry.
+
 At the end of each run a summary table (per source: discovered, revisit candidates, crawled, new articles,
 comments seen, new comments, filtered, failures, duration) is printed; in GitHub Actions it is also added to the
 job summary.
