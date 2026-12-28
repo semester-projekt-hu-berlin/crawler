@@ -23,7 +23,11 @@ MIN_DELAY_PER_HOST = float(os.environ.get("CRAWLER_MIN_DELAY", "1.5"))
 HOST_MIN_DELAY: dict[str, float] = {
     "www.appgefahren.de": 5.0,
 }
-REQUEST_TIMEOUT = 30
+REQUEST_TIMEOUT = 30  # per socket read
+# Total time for one response (headers and body); a host trickling bytes cannot hold a worker longer.
+RESPONSE_DEADLINE = 60
+# HTTP requests may run this long past --time-budget-minutes (which only stops new articles), then fail.
+RUN_DEADLINE_GRACE_S = 300
 MAX_RETRIES = 3
 # Upper bound for one response body after decompression. The largest pages and feeds we read are a
 # few MB; a broken or hostile server (or a gzip bomb) must not exhaust the runner's memory.
