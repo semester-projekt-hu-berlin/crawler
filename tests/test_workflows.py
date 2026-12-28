@@ -13,6 +13,14 @@ def _crawl_steps():
     return re.split(r"\n      - ", job.split("\n    steps:\n", 1)[1])[1:]
 
 
+def _alert_job():
+    text = CRAWL_YML.read_text(encoding="utf-8")
+    assert "\n  alert:\n" in text, "crawl.yml has no alert job"
+    job = text.split("\n  alert:\n", 1)[1]
+    # the job ends where the next top-level job starts
+    return re.split(r"\n  \S", job, maxsplit=1)[0]
+
+
 def _index(steps, needle):
     hits = [i for i, step in enumerate(steps) if needle in step]
     assert len(hits) == 1, f"expected one step containing {needle!r}, found {len(hits)}"
@@ -43,3 +51,31 @@ def test_keyless_auth_is_mandatory():
     assert '[ -n "$GCP_SERVICE_ACCOUNT" ]' in script
     assert "exit 1" in script
     assert not re.search(r"^\s*(if|continue-on-error):", script, re.MULTILINE)
+
+
+def test_alert_opens_one_issue_only_when_the_crawl_fails():
+    job = _alert_job()
+    assert re.search(r"^    needs: crawl$", job, re.MULTILINE)
+    assert "if: ${{ always() && needs.crawl.result == 'failure' }}" in job
+    assert re.search(r"^    permissions:\n      issues: write$", job, re.MULTILINE)
+    # reuses the open issue instead of opening one per failure
+    assert "gh issue list --state open" in job
+    assert 'gh issue comment "$number"' in job
+    assert 'gh issue create --title "$TITLE"' in job
+
+
+def test_alert_issue_body_holds_only_the_run_url():
+    job = _alert_job()
+    bodies = re.findall(r'^\s*body="([^"]*)"$', job, re.MULTILINE)
+    assert len(bodies) == 1
+    body = bodies[0]
+    assert "$run_url" in body
+    # only the run link is interpolated: no log output, step outputs or other variables
+    assert re.findall(r"\$\{?\w+", body) == ["$run_url"]
+    assert "${{" not in body
+    assert re.search(
+        r'^\s*run_url="\$GITHUB_SERVER_URL/\$GITHUB_REPOSITORY/actions/runs/\$GITHUB_RUN_ID"$',
+        job,
+        re.MULTILINE,
+    )
+    assert not re.search(r"--body-file|gh run view|--log", job)
