@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import requests
+import urllib3
 
 from crawler.config import (
     HOST_MIN_DELAY,
@@ -16,6 +17,7 @@ from crawler.config import (
     MAX_RETRIES,
     MIN_DELAY_PER_HOST,
     REQUEST_TIMEOUT,
+    RESPONSE_DEADLINE,
     USER_AGENT,
 )
 from crawler.logging_setup import log_event
@@ -33,20 +35,49 @@ class ResponseTooLarge(requests.RequestException):
     """Raised when a response body exceeds ``MAX_RESPONSE_BYTES`` (not retried)."""
 
 
-def _read_body(resp: requests.Response, limit: int) -> None:
-    """Read a streamed response into ``resp.content``, giving up beyond ``limit`` decoded bytes."""
+class DeadlineExceeded(requests.RequestException):
+    """Raised when a response or the run ran out of time (not retried)."""
+
+
+def _iter_body(resp: requests.Response, chunk_size: int):
+    """Yield the decoded body as data arrives. ``iter_content`` blocks until a whole chunk is in, so a
+    host trickling bytes would never let the caller check its deadline; ``read1`` returns what is there."""
+    raw = resp.raw
+    if not isinstance(raw, urllib3.HTTPResponse):
+        yield from resp.iter_content(chunk_size)
+        return
+    try:
+        while chunk := raw.read1(chunk_size, decode_content=True):
+            yield chunk
+    except urllib3.exceptions.ProtocolError as exc:
+        raise requests.exceptions.ChunkedEncodingError(exc) from exc
+    except urllib3.exceptions.DecodeError as exc:
+        raise requests.exceptions.ContentDecodingError(exc) from exc
+    except urllib3.exceptions.ReadTimeoutError as exc:
+        raise requests.exceptions.ConnectionError(exc) from exc
+    except urllib3.exceptions.SSLError as exc:
+        raise requests.exceptions.SSLError(exc) from exc
+
+
+def _read_body(resp: requests.Response, limit: int, deadline: float | None = None) -> None:
+    """Read a streamed response into ``resp.content``, giving up beyond ``limit`` decoded bytes
+    or after the monotonic time ``deadline``."""
     length = resp.headers.get("Content-Length", "")
     if length.isdigit() and int(length) > limit:
         resp.close()
         raise ResponseTooLarge(f"{resp.url}: Content-Length {length} exceeds {limit} bytes")
     chunks, size = [], 0
-    for chunk in resp.iter_content(64 * 1024):
+    for chunk in _iter_body(resp, 64 * 1024):
         size += len(chunk)
         if size > limit:
             resp.close()
             raise ResponseTooLarge(f"{resp.url}: body exceeds {limit} bytes")
+        if deadline is not None and time.monotonic() > deadline:
+            resp.close()
+            raise DeadlineExceeded(f"{resp.url}: body not read within its deadline ({size} bytes so far)")
         chunks.append(chunk)
     resp._content = b"".join(chunks)
+    resp._content_consumed = True
 
 
 class _HostThrottle:
@@ -75,7 +106,10 @@ class PoliteSession:
        previous request to the same host,
     3. is retried on network errors, 429 and 5xx with exponential backoff
        (``Retry-After`` is honoured),
-    4. is read up to ``max_bytes`` (decompressed); a larger body raises :class:`ResponseTooLarge`.
+    4. is read up to ``max_bytes`` (decompressed); a larger body raises :class:`ResponseTooLarge`,
+    5. must be read within ``RESPONSE_DEADLINE`` seconds and before ``deadline`` (monotonic, the end
+       of the run, if set); otherwise :class:`DeadlineExceeded` is raised. Backoff sleeps are cut
+       short by ``deadline`` as well.
     """
 
     def __init__(
@@ -103,6 +137,8 @@ class PoliteSession:
         self.request_count = 0
         # Bytes received on the wire (compressed), for the run summary.
         self.bytes_received = 0
+        # Monotonic end of the run; no request is started, read or retried beyond it.
+        self.deadline: float | None = None
 
     def _throttle(self, host: str) -> _HostThrottle:
         with self._lock:
@@ -153,15 +189,27 @@ class PoliteSession:
         for attempt in range(max_retries + 1):
             last_attempt = attempt == max_retries
             throttle.wait(delay)
+            self._check_run_deadline(full_url)
             with self._lock:
                 self.request_count += 1
+            now = time.monotonic()
+            deadline = now + RESPONSE_DEADLINE
+            if self.deadline is not None:
+                deadline = min(deadline, self.deadline)
             try:
                 resp = self.session.get(
-                    full_url, headers=headers, timeout=REQUEST_TIMEOUT, allow_redirects=False, stream=True
+                    full_url,
+                    headers=headers,
+                    timeout=max(1.0, min(REQUEST_TIMEOUT, deadline - now)),
+                    allow_redirects=False,
+                    stream=True,
                 )
-                _read_body(resp, self.max_bytes)
+                _read_body(resp, self.max_bytes, deadline)
             except ResponseTooLarge as exc:
                 log_event(log, "http.too_large", logging.WARNING, url=full_url, error=str(exc))
+                raise
+            except DeadlineExceeded as exc:
+                log_event(log, "http.deadline", logging.WARNING, url=full_url, error=str(exc))
                 raise
             except UnsafeURL as exc:  # e.g. DNS rebinding to an internal address: never retried
                 log_event(log, "http.unsafe_peer", logging.WARNING, url=full_url, error=str(exc))
@@ -172,7 +220,7 @@ class PoliteSession:
                 if last_attempt:  # nobody waits here any more; the host still gets its pause
                     throttle.defer(2**attempt * 2)
                 else:
-                    time.sleep(2**attempt * 2)
+                    self._backoff(full_url, 2**attempt * 2)
                 continue
             try:  # the body is read, so the raw (compressed) byte count is final
                 wire = int(resp.raw.tell())
@@ -199,11 +247,21 @@ class PoliteSession:
                 if last_attempt:
                     throttle.defer(min(backoff, 120))
                 else:
-                    time.sleep(min(backoff, 120))
+                    self._backoff(full_url, min(backoff, 120))
                 continue
             return resp
         assert last_exc is not None
         raise last_exc
+
+    def _check_run_deadline(self, url: str) -> None:
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            raise DeadlineExceeded(f"{url}: run deadline passed")
+
+    def _backoff(self, url: str, seconds: float) -> None:
+        """Sleep before a retry, but never past the run deadline: a retry that could not start in time fails now."""
+        if self.deadline is not None and time.monotonic() + seconds >= self.deadline:
+            raise DeadlineExceeded(f"{url}: retry backoff of {seconds:.0f} s would pass the run deadline")
+        time.sleep(seconds)
 
     def get_json(self, url: str, **kwargs: Any) -> Any:
         """GET and decode JSON. With ``allow_404=True`` a 404 yields ``None``."""

@@ -20,6 +20,7 @@ from crawler.config import (
     FRESH_HOURS,
     MIN_REVISIT_MINUTES,
     REVISIT_DAYS,
+    RUN_DEADLINE_GRACE_S,
 )
 from crawler.firestore import Firestore, Write
 from crawler.http import PoliteSession, RobotsDisallowed
@@ -783,6 +784,8 @@ def run(source_ids: list[str], opts: RunOptions, store: Firestore | None) -> Run
             return summary
         sources, docs = sync_sources(store, sources)
     deadline = time.monotonic() + opts.time_budget_s if opts.time_budget_s else None
+    if deadline is not None:
+        http.deadline = deadline + RUN_DEADLINE_GRACE_S
     runners: list[SourceRunner | StreamRunner] = []
     for s in sources:
         if isinstance(s, StreamSource):
