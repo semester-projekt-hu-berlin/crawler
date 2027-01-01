@@ -56,12 +56,38 @@ def test_keyless_auth_is_mandatory():
 def test_alert_opens_one_issue_only_when_the_crawl_fails():
     job = _alert_job()
     assert re.search(r"^    needs: crawl$", job, re.MULTILINE)
-    assert "if: ${{ always() && needs.crawl.result == 'failure' }}" in job
+    assert "if: ${{ always() && (needs.crawl.result == 'failure' || needs.crawl.outputs.stale == 'true') }}" in job
     assert re.search(r"^    permissions:\n      issues: write$", job, re.MULTILINE)
     # reuses the open issue instead of opening one per failure
     assert "gh issue list --state open" in job
     assert 'gh issue comment "$number"' in job
     assert 'gh issue create --title "$TITLE"' in job
+
+
+def test_stale_check_runs_after_the_crawl_and_feeds_the_alert_issue():
+    steps = _crawl_steps()
+    check = _index(steps, "python -m crawler check-stale")
+    assert check > _index(steps, "python -m crawler run")
+    assert check > _index(steps, "google-github-actions/auth@")
+    script = steps[check]
+    assert re.search(r"^        id: stale$", script, re.MULTILINE)
+    assert '--hours "$STALE_HOURS"' in script
+    # exit 3 (stale) marks the output, any other failure of the check fails the job
+    assert (
+        '3) echo "::warning title=Stale sources::See the job summary." ; echo "stale=true" >> "$GITHUB_OUTPUT"'
+        in script
+    )
+    assert '*) exit "$code"' in script
+    assert not re.search(r"^\s*continue-on-error:", script, re.MULTILINE)
+
+    text = CRAWL_YML.read_text(encoding="utf-8")
+    assert "    outputs:\n      stale: ${{ steps.stale.outputs.stale }}\n" in text.split("\n  crawl:\n", 1)[1]
+    job = _alert_job()
+    # a stale source opens its own issue, separate from the failed-run issue
+    assert (
+        "TITLE: ${{ needs.crawl.result == 'failure' && 'Crawl run failed' "
+        "|| 'Crawl sources stopped delivering new comments' }}" in job
+    )
 
 
 def test_alert_issue_body_holds_only_the_run_url():

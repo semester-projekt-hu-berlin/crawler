@@ -180,6 +180,36 @@ def run_health(
     return lines, 1 if failed * 3 > len(checked) else 0
 
 
+def stale_sources(
+    docs: dict[str, dict[str, Any] | None],
+    off: set[str],
+    limits: dict[str, dict[str, int]],
+    now: datetime,
+    hours: float,
+) -> tuple[list[tuple[str, datetime]], list[str]]:
+    """Sources without a new comment for more than ``hours``, and sources whose state is unknown.
+
+    ``docs`` maps source ids to their ``sources/{id}`` documents. Checked are only sources that are
+    switched on (not in ``off``, not ``enabled: false``) and whose per-run cap is at least
+    MANY_COMMENTS_PER_RUN (for small sources an empty day is normal). A source without
+    ``lastNewCommentAt`` (field added later, or no comment stored yet) is unknown, never stale.
+    Returns ``([(id, lastNewCommentAt)], [unknown ids])``, the stale ones oldest first.
+    """
+    stale: list[tuple[str, datetime]] = []
+    unknown: list[str] = []
+    for sid, doc in docs.items():
+        if sid in off or (doc is not None and doc.get("enabled", True) is False):
+            continue
+        if limits.get(sid, {}).get("max_comments_per_run", 0) < MANY_COMMENTS_PER_RUN:
+            continue
+        last = (doc or {}).get("lastNewCommentAt")
+        if not isinstance(last, datetime):
+            unknown.append(sid)
+        elif now - last > timedelta(hours=hours):
+            stale.append((sid, last))
+    return sorted(stale, key=lambda item: item[1]), sorted(unknown)
+
+
 def revisit_due(ref: ArticleRef, now: datetime) -> bool:
     """Back off revisits as articles age: most comments arrive in the first hours.
 
@@ -750,7 +780,7 @@ def finalize(store: Firestore, stats: list[SourceStats], all_source_count: int) 
     writes = [
         store.update_write(
             f"sources/{s.source}",
-            {"lastCrawlAt": now},
+            {"lastCrawlAt": now} | ({"lastNewCommentAt": now} if s.comments_new else {}),
             increments={"commentCount": s.comments_new} if s.comments_new else None,
         )
         for s in stats

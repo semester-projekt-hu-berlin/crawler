@@ -107,6 +107,8 @@ jobs:
     permissions:
       contents: read
       id-token: write # GitHub OIDC token for keyless auth (see the auth step before Crawl)
+    outputs:
+      stale: ${{ steps.stale.outputs.stale }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,6 +165,24 @@ jobs:
             --time-budget-minutes 95 \
             --summary-json run-summary.json
 
+      # Read-only: busy enabled sources without a new comment for more than STALE_HOURS (sources/*.lastNewCommentAt).
+      # Exit 3 = stale sources found: the job still succeeds and the alert job opens its own issue. Any other
+      # non-zero exit is a broken check and fails the job.
+      - name: Check for stale sources
+        id: stale
+        env:
+          STALE_HOURS: "48"
+        run: |
+          code=0
+          python -m crawler check-stale --hours "$STALE_HOURS" > stale.md || code=$?
+          cat stale.md
+          cat stale.md >> "$GITHUB_STEP_SUMMARY"
+          case "$code" in
+            0) echo "stale=false" >> "$GITHUB_OUTPUT" ;;
+            3) echo "::warning title=Stale sources::See the job summary." ; echo "stale=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+
       - name: Upload run summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -172,11 +192,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # A failed crawl opens one GitHub issue (or comments on the open one), so a stopped crawl is noticed the
-  # same day. The repository is public: the issue holds the run link only, never log output.
+  # A failed crawl, or a source that stopped delivering new comments, opens one GitHub issue per kind (or
+  # comments on the open one), so it is noticed the same day. The repository is public: the issue holds the
+  # run link only, never log output (the stale sources are listed in the run's job summary).
   alert:
     needs: crawl
-    if: ${{ always() && needs.crawl.result == 'failure' }}
+    if: ${{ always() && (needs.crawl.result == 'failure' || needs.crawl.outputs.stale == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -186,10 +207,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TITLE: "Crawl run failed"
+          TITLE: ${{ needs.crawl.result == 'failure' && 'Crawl run failed' || 'Crawl sources stopped delivering new comments' }}
         run: |
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body="The crawl failed: $run_url. Close this issue once a run succeeds again."
+          body="The crawl failed or a source delivered no new comment for too long (job summary): $run_url. Close this issue once a run is healthy again."
           number=$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
             --jq "[.[] | select(.title == \"$TITLE\") | .number] | first // empty")
           if [ -n "$number" ]; then
