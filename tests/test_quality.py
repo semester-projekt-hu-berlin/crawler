@@ -423,3 +423,19 @@ def test_all_leaves_out_default_disabled_sources_but_naming_one_runs_it():
     assert cli._parse_sources("bundestag,bluesky_jetstream") == ["bundestag", "bluesky_jetstream"]
     args = cli.build_parser().parse_args(["run", "--dry-run"])
     assert args.sources is None and args.no_quality_filter is False  # default: the enabled sources
+
+
+def test_hostile_text_is_filtered_in_linear_time():
+    import time
+
+    for hostile in ("a." * 50_000, "a-a." * 25_000, "a-" * 50_000, "a.." * 33_000 + "a"):
+        started = time.perf_counter()
+        quality.words(hostile)
+        quality.reject_reason(hostile)
+        assert time.perf_counter() - started < 1.0
+
+
+def test_scheme_less_links_are_found_after_ellipsis_and_dashes():
+    assert quality.words("Lesen...taz.de/Lehrer-gegen... bitte") == ["Lesen", "bitte"]
+    assert quality.words("Quelle: -spiegel.de/politik/x hier") == ["Quelle", "hier"]
+    assert quality.words("Satzende.taz.de/x Ende") == ["Ende"]
