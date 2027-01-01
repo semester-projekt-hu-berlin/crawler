@@ -27,7 +27,13 @@ FOREIGN_MIN_WORDS = 10
 ENGLISH_MIN_WORDS = 5
 
 # Links, also without scheme and truncated by the client ("taz.de/Lehrer-gegen...").
-_URL = re.compile(r"https?://\S+|www\.\S+|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/\S*", re.IGNORECASE)
+# A scheme-less host may only start where no host label precedes it, and its labels are matched
+# possessively: every character is scanned by at most one attempt, so hostile text like "a.a.a…"
+# costs linear instead of quadratic time.
+_URL = re.compile(
+    r"https?://\S+|www\.\S+|(?<![\w-])(?<![\w-]\.)(?:[\w-]++\.)++[a-z]{2,}/\S*",
+    re.IGNORECASE,
+)
 _HASHTAG = re.compile(r"#\w+")
 _WORD = re.compile(r"[^\W\d_]{2,}")
 
