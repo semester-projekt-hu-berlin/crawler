@@ -4,6 +4,7 @@ python -m crawler run --sources all --max-articles 150 --since-hours 48
 python -m crawler run --sources derstandard,taz --dry-run --out comments.jsonl
 python -m crawler sources
 python -m crawler check-robots
+python -m crawler check-stale --hours 48
 """
 
 from __future__ import annotations
@@ -20,6 +21,9 @@ from crawler.logging_setup import log_event, setup_logging
 from crawler.sources import SOURCES
 
 log = logging.getLogger("crawler")
+
+# Exit code of check-stale when a source is stale; other non-zero codes mean the check itself failed.
+STALE_EXIT_CODE = 3
 
 
 def _enabled_sources() -> list[str]:
@@ -89,6 +93,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("sources", help="list available sources")
     sub.add_parser("check-robots", help="show robots.txt decisions for all endpoints used")
+    stale = sub.add_parser(
+        "check-stale",
+        help="read-only: list enabled busy sources without a new comment for more than H hours "
+        f"(exit {STALE_EXIT_CODE} if any)",
+    )
+    stale.add_argument("--hours", type=float, default=48.0, help="hours without a new comment (default: 48)")
     return p
 
 
@@ -240,6 +250,30 @@ def cmd_check_robots() -> int:
     return 0 if ok else 1
 
 
+def cmd_check_stale(args: argparse.Namespace) -> int:
+    from datetime import UTC, datetime
+
+    from crawler.firestore import Firestore
+    from crawler.pipeline import stale_sources
+
+    docs = Firestore().batch_get([f"sources/{sid}" for sid in SOURCES])
+    stale, unknown = stale_sources(
+        {path.removeprefix("sources/"): doc for path, doc in docs.items()},
+        DEFAULT_DISABLED_SOURCES | DISABLED_SOURCES,
+        source_limits(),
+        datetime.now(UTC),
+        args.hours,
+    )
+    print(f"### Stale sources (no new comment for more than {args.hours:g} h)\n")
+    for sid, last in stale:
+        print(f"- {sid}: last new comment {last.isoformat(timespec='minutes')}")
+    if not stale:
+        print("None.")
+    if unknown:
+        print(f"\nNot checked yet (no lastNewCommentAt): {', '.join(unknown)}")
+    return STALE_EXIT_CODE if stale else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     setup_logging(args.log_level, args.log_format)
@@ -249,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_sources()
     if args.command == "check-robots":
         return cmd_check_robots()
+    if args.command == "check-stale":
+        return cmd_check_stale(args)
     return 2
 
 

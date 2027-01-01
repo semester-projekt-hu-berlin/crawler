@@ -2,7 +2,16 @@ from datetime import UTC, datetime, timedelta
 
 from crawler.firestore import ALREADY_EXISTS, Firestore, WriteResult
 from crawler.models import ArticleRef, Comment, FetchResult
-from crawler.pipeline import RunOptions, RunSummary, SourceRunner, SourceStats, comment_doc, run_health
+from crawler.pipeline import (
+    RunOptions,
+    RunSummary,
+    SourceRunner,
+    SourceStats,
+    comment_doc,
+    finalize,
+    run_health,
+    stale_sources,
+)
 from crawler.sources.base import Source
 
 NOW = datetime.now(UTC).replace(microsecond=0)
@@ -193,3 +202,42 @@ def test_run_health_ignores_off_by_default_sources():
     summary = RunSummary("t", sources=[_stats("busy"), _stats("a", error="E"), _stats("b", comments_new=5)])
     assert run_health(summary, {"busy", "a"}, LIMITS) == ([], 0)
     assert run_health(RunSummary("t"), set(), LIMITS) == ([], 0)
+
+
+def test_finalize_sets_last_new_comment_at_in_the_same_write():
+    store = FakeStore()
+    store.docs["sources/busy"] = {"lastCrawlAt": None, "lastNewCommentAt": NOW - timedelta(days=3)}
+    store.docs["sources/quiet"] = {"lastCrawlAt": None, "lastNewCommentAt": NOW - timedelta(days=3)}
+    stats = [
+        SourceStats(source="busy", comments_new=5),
+        SourceStats(source="quiet", comments_new=0),
+        SourceStats(source="broken", comments_new=0, error="boom"),
+    ]
+    finalize(store, stats, 3)
+    # one write per successful source plus meta/stats, as before
+    assert store.write_count == 3
+    busy, quiet = store.docs["sources/busy"], store.docs["sources/quiet"]
+    assert busy["lastNewCommentAt"] == busy["lastCrawlAt"] >= NOW
+    assert busy["commentCount"] == 5
+    assert quiet["lastNewCommentAt"] == NOW - timedelta(days=3)
+    assert quiet["lastCrawlAt"] >= NOW
+    assert "sources/broken" not in store.docs
+
+
+def test_stale_sources_flags_busy_enabled_sources_only():
+    limits = {sid: {"max_comments_per_run": 500} for sid in ("old", "older", "fresh", "new", "gone", "off", "paused")}
+    limits["small"] = {"max_comments_per_run": 10}
+    docs = {
+        "old": {"lastNewCommentAt": NOW - timedelta(hours=50)},
+        "older": {"lastNewCommentAt": NOW - timedelta(hours=90)},
+        "fresh": {"lastNewCommentAt": NOW - timedelta(hours=10)},
+        "new": {"lastCrawlAt": NOW},  # field not written yet: unknown, grace period
+        "gone": None,
+        "off": {"lastNewCommentAt": NOW - timedelta(days=30)},
+        "paused": {"enabled": False, "lastNewCommentAt": NOW - timedelta(days=30)},
+        "small": {"lastNewCommentAt": NOW - timedelta(days=30)},
+        "uncapped": {"lastNewCommentAt": NOW - timedelta(days=30)},
+    }
+    stale, unknown = stale_sources(docs, {"off"}, limits, NOW, 48)
+    assert stale == [("older", NOW - timedelta(hours=90)), ("old", NOW - timedelta(hours=50))]
+    assert unknown == ["gone", "new"]
