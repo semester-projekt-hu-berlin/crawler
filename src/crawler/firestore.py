@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import requests
+import urllib3
 from google.auth import credentials as ga_credentials
 from google.auth import identity_pool
 from google.auth.transport.requests import AuthorizedSession
@@ -42,6 +43,7 @@ MAX_BATCH = 500
 OK = 0
 ALREADY_EXISTS = 6
 FAILED_PRECONDITION = 9
+UNKNOWN = 2
 NOT_FOUND = 5
 
 
@@ -132,6 +134,18 @@ class WriteResult:
     failed: list[tuple[Write, dict[str, Any]]] = field(default_factory=list)
 
 
+class AmbiguousWriteError(Exception):
+    """A write request failed in a way that leaves open whether the server applied it."""
+
+
+def _not_sent(exc: requests.RequestException) -> bool:
+    """True if the request surely never reached the server (connect timeout, DNS or connection refused)."""
+    if isinstance(exc, requests.ConnectTimeout):
+        return True
+    reason = getattr(exc.args[0], "reason", None) if exc.args else None
+    return isinstance(exc, requests.ConnectionError) and isinstance(reason, urllib3.exceptions.NewConnectionError)
+
+
 def load_credentials() -> ga_credentials.Credentials:
     raw = os.environ.get("FIREBASE_SERVICE_ACCOUNT", "").strip()
     if raw:
@@ -172,20 +186,32 @@ class Firestore:
 
     # -- HTTP
 
-    def _request(self, method: str, url: str, **kwargs: Any) -> Any:
+    def _request(self, method: str, url: str, *, retry_ambiguous: bool = True, **kwargs: Any) -> Any:
+        """Send a request with retries.
+
+        With ``retry_ambiguous=False`` (non-idempotent writes) only failures where the server surely did not
+        apply the request are retried; any other failure raises ``AmbiguousWriteError`` at once.
+        """
         attempts = 6
         for attempt in range(attempts):
             # No lock here: it only guards the counters, and holding it would serialize all source threads.
             try:
                 resp = self.session.request(method, url, timeout=60, **kwargs)
             except requests.RequestException as exc:
+                if not retry_ambiguous and not _not_sent(exc):
+                    raise AmbiguousWriteError(f"{type(exc).__name__}: {exc}") from exc
                 if attempt == attempts - 1:
                     raise
                 wait = min(2**attempt, 30)
                 log_event(log, "firestore.retry", logging.WARNING, error=type(exc).__name__, wait=wait)
                 time.sleep(wait)
                 continue
-            if resp.status_code in (429, 500, 502, 503, 504) or (resp.status_code == 409 and "ABORTED" in resp.text):
+            retryable = resp.status_code in (429, 500, 502, 503, 504) or (
+                resp.status_code == 409 and "ABORTED" in resp.text
+            )
+            if retryable and not retry_ambiguous and resp.status_code not in (429, 503):
+                raise AmbiguousWriteError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+            if retryable:
                 wait = min(2**attempt, 30)
                 log_event(log, "firestore.retry", logging.WARNING, status=resp.status_code, wait=wait)
                 time.sleep(wait)
@@ -300,7 +326,18 @@ class Firestore:
         writes = list(writes)
         for i in range(0, len(writes), MAX_BATCH):
             chunk = writes[i : i + MAX_BATCH]
-            resp = self._request("POST", f"{self.base}:batchWrite", json={"writes": [w.body for w in chunk]})
+            try:
+                resp = self._request(
+                    "POST", f"{self.base}:batchWrite", retry_ambiguous=False, json={"writes": [w.body for w in chunk]}
+                )
+            except AmbiguousWriteError as exc:
+                # The chunk may or may not have been applied: retrying could double-count increments, so report
+                # it as failed and let the callers' retry-next-run path handle it.
+                log_event(log, "firestore.write_ambiguous", logging.ERROR, writes=len(chunk), error=str(exc)[:200])
+                result.failed.extend((w, {"code": UNKNOWN, "message": f"outcome unknown: {exc}"}) for w in chunk)
+                with self._lock:
+                    self.write_count += len(chunk)
+                continue
             statuses = resp.get("status") or [{}] * len(chunk)
             for w, status in zip(chunk, statuses, strict=True):
                 code = status.get("code", OK)
