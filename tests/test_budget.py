@@ -1,8 +1,11 @@
 from datetime import UTC, datetime
 
+import pytest
+
+import crawler.pipeline as pipeline
 from crawler.budget import RESERVE_WRITES, Budget, Limits, build_update, commit_usage, counters_for_today
 from crawler.firestore import WriteResult, decode_fields
-from crawler.pipeline import RunOptions, SourceRunner
+from crawler.pipeline import RunOptions, SourceRunner, SourceStats
 
 from .test_limits import CappedSource
 from .test_pipeline import FakeStore
@@ -107,3 +110,56 @@ def test_run_is_skipped_when_budget_exhausted():
     summary = run(["taz"], RunOptions(), store)
     assert summary.skipped_budget and summary.sources == []
     assert store.write_count == 0  # nothing written, not even the counters
+
+
+def _run_with_fake_source(monkeypatch, runner):
+    from crawler.ids import berlin_day
+
+    monkeypatch.setattr(pipeline, "SOURCES", {"fake": lambda http: CappedSource(n_new=1, comments_per_article=1)})
+    monkeypatch.setattr(pipeline.SourceRunner, "run", runner)
+    calls = []
+    monkeypatch.setattr(pipeline, "commit_usage", lambda store, w, r: calls.append((w, r)) or True)
+    store = FakeStore()
+    store.docs["meta/budget"] = _doc(berlin_day(datetime.now(UTC)))
+    return store, calls
+
+
+def test_usage_is_committed_and_summary_returned_when_finalize_fails(monkeypatch):
+    store, calls = _run_with_fake_source(monkeypatch, lambda self: SourceStats(self.source.id, comments_new=3))
+
+    def failing_finalize(store, stats, count):
+        store.write_count += 5  # writes that reached Firestore before the failure
+        raise RuntimeError("firestore 403")
+
+    monkeypatch.setattr(pipeline, "finalize", failing_finalize)
+    summary = pipeline.run(["fake"], RunOptions(), store)
+    assert calls == [(store.write_count + 1, store.read_count + 1)]
+    assert store.write_count >= 5
+    assert [s.comments_new for s in summary.sources] == [3]
+    assert summary.firestore_writes == store.write_count and summary.budget
+
+
+def test_usage_is_committed_when_a_source_runner_is_interrupted(monkeypatch):
+    def interrupted(self):
+        self.store.write_count += 7
+        raise KeyboardInterrupt
+
+    store, calls = _run_with_fake_source(monkeypatch, interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.run(["fake"], RunOptions(), store)
+    assert calls == [(store.write_count + 1, store.read_count + 1)]
+    assert store.write_count >= 7
+
+
+def test_failing_commit_usage_does_not_hide_the_original_error(monkeypatch):
+    def broken(self):
+        raise KeyboardInterrupt
+
+    store, _ = _run_with_fake_source(monkeypatch, broken)
+
+    def failing_commit(store, w, r):
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(pipeline, "commit_usage", failing_commit)
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.run(["fake"], RunOptions(), store)
