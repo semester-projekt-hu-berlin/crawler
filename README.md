@@ -479,7 +479,7 @@ last 3 days (revisits)          max N/source)                               prec
 
 ```
 src/crawler/
-  cli.py            argparse CLI (run, sources, check-robots)
+  cli.py            argparse CLI (run, sources, check-robots, check-stale)
   pipeline.py       orchestration, revisit logic, idempotent writes, run summary
   sources/
     base.py           Source (articles: discover(), fetch()) and StreamSource (fetch_since()) interfaces
@@ -617,6 +617,7 @@ python -m crawler run --sources all --max-articles 150 --since-hours 48
 
 python -m crawler sources        # list sources
 python -m crawler check-robots   # live robots.txt decisions for all endpoints
+python -m crawler check-stale --hours 48   # read-only: busy sources without a new comment for 48 h
 pytest && ruff check . && ruff format --check .
 ```
 
@@ -644,6 +645,16 @@ workflow run page:
 Sources that are off by default (or switched off) are ignored by both checks. Exit code: 1 when more than a third
 of the remaining sources failed (GitHub marks the run failed and emails), else 0, also when the daily Firestore
 budget skipped the run.
+
+These annotations cover one run only. To catch a source that quietly delivers nothing for days, each run also
+stores `lastNewCommentAt` on `sources/{id}` when the source stored at least one new comment (same write as
+`lastCrawlAt`, no extra cost), and `python -m crawler check-stale --hours H` (read-only, one read per source) lists
+the sources with no new comment for more than H hours. It checks only sources that are switched on and whose
+per-run cap is at least 100 (`MANY_COMMENTS_PER_RUN`); a source without `lastNewCommentAt` yet (e.g. right after
+this field was introduced) counts as unknown, not stale. Exit code: 3 when a source is stale, 0 otherwise. The
+crawl workflow runs it after each crawl with H = 48 (four runs in a row) and then opens the issue "Crawl sources
+stopped delivering new comments" (or comments on the open one) with the run link; the sources are listed in the
+job summary.
 
 ### Environment variables
 
