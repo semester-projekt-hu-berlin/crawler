@@ -823,18 +823,29 @@ def run(source_ids: list[str], opts: RunOptions, store: Firestore | None) -> Run
             runners.append(StreamRunner(s, store, opts, doc.get("lastCrawlAt")))
         else:
             runners.append(SourceRunner(s, store, opts, deadline))
-    # One worker per source: sources live on different hosts, each host is still rate limited.
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(runners)))) as pool:
-        summary.sources = list(pool.map(lambda r: r.run(), runners))
-    if store is not None:
-        finalize(store, summary.sources, len(SOURCES))
-        # +1 write and +1 read for the budget update itself
-        run_writes, run_reads = store.write_count + 1, store.read_count + 1
-        commit_usage(store, run_writes, run_reads)
-        summary.firestore_writes = store.write_count
-        summary.firestore_reads = store.read_count
-        if opts.budget is not None:
-            summary.budget = opts.budget.summary(run_writes, run_reads)
+    try:
+        # One worker per source: sources live on different hosts, each host is still rate limited.
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(runners)))) as pool:
+            summary.sources = list(pool.map(lambda r: r.run(), runners))
+        if store is not None:
+            try:
+                finalize(store, summary.sources, len(SOURCES))
+            except Exception as e:
+                log_event(log, "finalize.failed", logging.ERROR, error=str(e)[:200])
+    finally:
+        # The budget is the cost guard: record this run's usage even if the run or finalize failed.
+        if store is not None:
+            # +1 write and +1 read for the budget update itself
+            run_writes, run_reads = store.write_count + 1, store.read_count + 1
+            try:
+                commit_usage(store, run_writes, run_reads)
+            except Exception as e:
+                log_event(log, "budget.update_failed", logging.ERROR, writes=run_writes, reads=run_reads,
+                          error=str(e)[:200])  # fmt: skip
+            summary.firestore_writes = store.write_count
+            summary.firestore_reads = store.read_count
+            if opts.budget is not None:
+                summary.budget = opts.budget.summary(run_writes, run_reads)
     summary.http_requests = http.request_count
     summary.http_bytes = http.bytes_received
     summary.finished_at = datetime.now(UTC).isoformat(timespec="seconds")
