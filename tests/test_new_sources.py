@@ -177,6 +177,29 @@ def test_bluesky_samples_hourly_windows():
     assert Bluesky(http).sample(until - timedelta(hours=12), until, max_items=0) == [] and not http.calls
 
 
+def test_bluesky_failing_sample_keeps_feed_and_search_posts(monkeypatch):
+    import crawler.sources.bluesky as bs
+
+    monkeypatch.setattr(bs, "STATIC_QUERIES", ("Merz",))
+    feed_post = {**_bsky_post(9, 9), "uri": "at://feed/9"}
+
+    class Http:
+        sample_calls = 0
+
+        def get_json(self, url, params=None, **kw):
+            if url == bs.FEED_API:
+                return {"feed": [{"post": feed_post}]}
+            if params["q"] == bs.QUERY:
+                Http.sample_calls += 1
+                raise RuntimeError("429 Too Many Requests")
+            return {"posts": [_bsky_post(1, 1)]}
+
+    until = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
+    items = Bluesky(Http()).fetch_since(until - timedelta(hours=12), until, max_items=1000)
+    assert {i.comment.native_id for i in items} == {"at://feed/9", "at://x/1"}
+    assert Http.sample_calls == 12  # every hourly window is still tried
+
+
 def test_day_article_groups_posts_by_berlin_day():
     b = Bluesky(http=None)
     late = b.day_article(

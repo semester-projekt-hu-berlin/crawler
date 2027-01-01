@@ -380,18 +380,22 @@ class Bluesky(StreamSource):
         per_window = max(1, min(SAMPLE_PER_WINDOW, max_items // max(1, len(windows))))
         items: list[StreamItem] = []
         for start, stop in windows:
-            data = self.http.get_json(
-                API,
-                params={
-                    "q": QUERY,
-                    "lang": "de",
-                    "sort": "latest",
-                    # some more than needed: part of the posts is dropped by the filters
-                    "limit": min(SAMPLE_PER_WINDOW, per_window * 2),
-                    "since": _iso(start),
-                    "until": _iso(stop),
-                },
-            )
+            try:
+                data = self.http.get_json(
+                    API,
+                    params={
+                        "q": QUERY,
+                        "lang": "de",
+                        "sort": "latest",
+                        # some more than needed: part of the posts is dropped by the filters
+                        "limit": min(SAMPLE_PER_WINDOW, per_window * 2),
+                        "since": _iso(start),
+                        "until": _iso(stop),
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001 - best effort: keep the posts collected so far
+                self.log.warning("sample failed: %s", type(exc).__name__)
+                continue
             comments = parse_posts((data or {}).get("posts") or [], self.id, self.filtered)
             for c in comments[:per_window]:
                 ref = self.day_article(
